@@ -98,7 +98,7 @@ jobs:
             try {
               $manifestResponse = Invoke-RestMethod -Uri $manifestUrl -Headers $headers -Method Get
               $manifestBytes = [Convert]::FromBase64String(($manifestResponse.content -replace '\s', ''))
-              $manifest = ConvertFrom-Json -InputObject ([Text.Encoding]::UTF8.GetString($manifestBytes)) -AsHashtable
+              $manifest = @(ConvertFrom-Json -InputObject ([Text.Encoding]::UTF8.GetString($manifestBytes)) -AsHashtable)
               if ($manifest -isnot [System.Collections.IList] -or $manifest.Count -lt 1) { throw "Unexpected manifest.json structure." }
 
               $manifest[0].versions = @($versionEntry) + @($manifest[0].versions | Where-Object { $_.version -ne $tag })
