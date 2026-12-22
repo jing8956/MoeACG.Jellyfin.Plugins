@@ -8,6 +8,12 @@ on:
       - "*"
     paths-ignore:
       - manifest.json
+  pull_request:
+    branches:
+      - "**"
+    paths-ignore:
+      - manifest.json
+
 permissions:
   contents: read
 
