@@ -54,6 +54,7 @@ jobs:
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
           RELEASE_TAG: ${{ steps.validate.outputs.tag }}
           TARGET_ABI: "12.0.0.0"
         run: |
@@ -63,11 +64,11 @@ jobs:
             throw "Build artifact not found: $archivePath"
           }
 
-          $null = gh release view $tag --json tagName 2>$null
+          $null = gh release view $tag --repo $env:GITHUB_REPOSITORY --json tagName 2>$null
           if ($LASTEXITCODE -eq 0) {
-            gh release upload $tag $archivePath --clobber
+            gh release upload $tag $archivePath --repo $env:GITHUB_REPOSITORY --clobber
           } else {
-            gh release create $tag $archivePath --title $tag --generate-notes --verify-tag
+            gh release create $tag $archivePath --repo $env:GITHUB_REPOSITORY --title $tag --generate-notes --verify-tag
           }
           if ($LASTEXITCODE -ne 0) { throw "Failed to create or upload GitHub Release '$tag'." }
 
