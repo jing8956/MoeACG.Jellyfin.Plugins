@@ -21,7 +21,7 @@ jobs:
       - name: Set up .NET
         uses: actions/setup-dotnet@v4
         with:
-          dotnet-version: 9.0.x
+          dotnet-version: 10.0.x
 
       - name: Run unit tests
         run: dotnet test ./MoeACG.Jellyfin.Plugins.Test/MoeACG.Jellyfin.Plugins.Test.fsproj --configuration Release --logger "trx;LogFileName=test-results.trx"

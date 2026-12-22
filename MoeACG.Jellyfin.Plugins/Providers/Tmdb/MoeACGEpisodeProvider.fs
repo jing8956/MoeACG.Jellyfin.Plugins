@@ -53,7 +53,7 @@ type MoeACGEpisodeProvider(
                                 | Some ep ->
                                     result.HasMetadata <- true
                                     info.ParentIndexNumber <- ep.SeasonNumber
-                                    info.IndexNumber <- ep.EpisodeNumber
+                                    info.IndexNumber <- Nullable<int>(int ep.EpisodeNumber)
                                 | _ -> ()
                             | _ ->
                                 let! alternatives = tmdbClientManager.GetTvShowAlternativeTitlesAsync(int id, cancellationToken)
@@ -112,7 +112,7 @@ type MoeACGEpisodeProvider(
                                         | Some ep ->
                                             result.HasMetadata <- true
                                             info.ParentIndexNumber <- ep.SeasonNumber
-                                            info.IndexNumber <- ep.EpisodeNumber
+                                            info.IndexNumber <- Nullable<int>(int ep.EpisodeNumber)
                                         | _ -> ()
                                     | _ -> ()
                                 | _ -> ()

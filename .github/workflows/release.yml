@@ -55,7 +55,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE_TAG: ${{ steps.validate.outputs.tag }}
-          TARGET_ABI: "10.8.13.0"
+          TARGET_ABI: "12.0.0.0"
         run: |
           $tag = $env:RELEASE_TAG
           $archivePath = Join-Path $env:RUNNER_TEMP "release/MoeACG.Jellyfin.Plugins.zip"
@@ -140,7 +140,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE_TAG: ${{ steps.validate.outputs.tag }}
-          TARGET_ABI: "10.8.13.0"
+          TARGET_ABI: "12.0.0.0"
         run: |
           $tag = $env:RELEASE_TAG
           $archivePath = Join-Path $env:RUNNER_TEMP "release/MoeACG.Jellyfin.Plugins.zip"
