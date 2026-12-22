@@ -1,0 +1,7 @@
+<Solution>
+  <Project Path="MoeACG.Jellyfin.Plugins/MoeACG.Jellyfin.Plugins.fsproj" />
+  <Project Path="MoeACG.Jellyfin.Plugins.Test/MoeACG.Jellyfin.Plugins.Test.fsproj" />
+  <Folder Name="Solution Items">
+    <File Path=".editorconfig" />
+  </Folder>
+</Solution>
