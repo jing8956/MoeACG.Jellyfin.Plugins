@@ -32,7 +32,92 @@ jobs:
           EXPECTED_REPOSITORY: ${{ github.repository }}
         run: |
           $tag = $env:HEAD_BRANCH
-          if ($env:HEAD_REPOSITORY -ne $env:EXPECTED_REPOSITORY -or $tag -notmatch '^\d+\.\d+\.\d+\.\d+$') {
+          if ($env:HEAD_REPOSITORY -ne $env:EXPECTED_REPOSITORY -or $tag -notmatch '^0\.0\.0\.\d+) {
+            "eligible=false" >> $env:GITHUB_OUTPUT
+            Write-Host "Workflow run is not an eligible release tag."
+            exit 0
+          }
+          "eligible=true" >> $env:GITHUB_OUTPUT
+          "tag=$tag" >> $env:GITHUB_OUTPUT
+
+      - name: Download artifact from successful build
+        if: steps.validate.outputs.eligible == 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: plugin-package
+          path: ${{ runner.temp }}/release
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          run-id: ${{ github.event.workflow_run.id }}
+
+      - name: Create release and update manifest
+        if: steps.validate.outputs.eligible == 'true'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ steps.validate.outputs.tag }}
+          TARGET_ABI: "10.8.13.0"
+        run: |
+          $tag = $env:RELEASE_TAG
+          $archivePath = Join-Path $env:RUNNER_TEMP "release/MoeACG.Jellyfin.Plugins.zip"
+          if (-not (Test-Path $archivePath)) {
+            throw "Build artifact not found: $archivePath"
+          }
+
+          $null = gh release view $tag --json tagName 2>$null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $tag $archivePath --clobber
+          } else {
+            gh release create $tag $archivePath --title $tag --generate-notes --verify-tag
+          }
+          if ($LASTEXITCODE -ne 0) { throw "Failed to create or upload GitHub Release '$tag'." }
+
+          $release = gh api "repos/$env:GITHUB_REPOSITORY/releases/tags/$tag" | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0 -or -not $release) { throw "Failed to retrieve GitHub Release '$tag'." }
+          $asset = $release.assets | Where-Object { $_.name -eq "MoeACG.Jellyfin.Plugins.zip" } | Select-Object -First 1
+          if (-not $asset) { throw "Plugin ZIP asset not found on GitHub Release." }
+
+          $manifestUrl = "https://api.github.com/repos/$env:GITHUB_REPOSITORY/contents/manifest.json"
+          $headers = @{
+            Authorization = "Bearer $env:GH_TOKEN"
+            Accept = "application/vnd.github+json"
+            "X-GitHub-Api-Version" = "2022-11-28"
+          }
+          $checksum = (Get-FileHash $archivePath -Algorithm MD5).Hash.ToLowerInvariant()
+          $versionEntry = [ordered]@{
+            version = $release.tag_name
+            changelog = [string]$release.body
+            targetAbi = $env:TARGET_ABI
+            sourceUrl = $asset.browser_download_url
+            checksum = $checksum
+            timestamp = [DateTimeOffset]::UtcNow.ToString("yyyy-MM-dd HH:mm:ss")
+          }
+
+          $updated = $false
+          for ($attempt = 1; $attempt -le 3; $attempt++) {
+            try {
+              $manifestResponse = Invoke-RestMethod -Uri $manifestUrl -Headers $headers -Method Get
+              $manifestBytes = [Convert]::FromBase64String(($manifestResponse.content -replace '\s', ''))
+              $manifest = ConvertFrom-Json -InputObject ([Text.Encoding]::UTF8.GetString($manifestBytes)) -AsHashtable
+              if ($manifest -isnot [System.Collections.IList] -or $manifest.Count -lt 1) { throw "Unexpected manifest.json structure." }
+
+              $manifest[0].versions = @($versionEntry) + @($manifest[0].versions | Where-Object { $_.version -ne $tag })
+              $bytes = [Text.UTF8Encoding]::new($false).GetBytes((ConvertTo-Json -InputObject $manifest -Depth 100))
+              $body = @{
+                message = "Update manifest.json [skip ci]"
+                content = [Convert]::ToBase64String($bytes)
+                sha = $manifestResponse.sha
+              } | ConvertTo-Json -Depth 5
+              Invoke-RestMethod -Uri $manifestUrl -Headers $headers -Method Put -ContentType "application/json" -Body $body | Out-Null
+              $updated = $true
+              break
+            } catch {
+              if ($attempt -eq 3) { throw }
+              Write-Warning "Manifest update attempt $attempt failed: $($_.Exception.Message)"
+              Start-Sleep -Seconds ([math]::Pow(2, $attempt))
+            }
+          }
+          if (-not $updated) { throw "Failed to update manifest.json." }
+) {
             "eligible=false" >> $env:GITHUB_OUTPUT
             Write-Host "Workflow run is not an eligible release tag."
             exit 0
