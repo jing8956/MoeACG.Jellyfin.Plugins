@@ -42,7 +42,7 @@
   </ItemGroup>
 
   <ItemGroup>
-    <PackageReference Update="FSharp.Core" Version="10.1.403" GeneratePathProperty="true" />
+    <PackageReference Update="FSharp.Core" Version="10.1.405" GeneratePathProperty="true" />
     <PackageReference Include="Jellyfin.Controller" Version="12.4.0" />
     <PackageReference Include="Jellyfin.Model" Version="12.4.0" />
     <PackageReference Include="Microsoft.Extensions.Http" Version="10.0.14" />
