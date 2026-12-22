@@ -1,0 +1,68 @@
+name: Build
+
+on:
+  push:
+    tags:
+      - "0.0.0.*"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build plugin
+    runs-on: windows-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Verify tag points to master
+        shell: pwsh
+        run: |
+          git fetch origin master:refs/remotes/origin/master
+          git merge-base --is-ancestor "$env:GITHUB_SHA" refs/remotes/origin/master
+          if ($LASTEXITCODE -ne 0) {
+            throw "Release tag '$env:GITHUB_REF_NAME' does not point to a commit on master."
+          }
+
+      - name: Set up .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 9.0.x
+
+      - name: Publish
+        shell: pwsh
+        run: |
+          dotnet publish ./MoeACG.Jellyfin.Plugins/MoeACG.Jellyfin.Plugins.fsproj `
+            --configuration Release `
+            --output "$env:RUNNER_TEMP/publish" `
+            -p:Version="$env:GITHUB_REF_NAME"
+
+      - name: Create plugin archive
+        shell: pwsh
+        run: |
+          $publishDirectory = Join-Path $env:RUNNER_TEMP "publish"
+          $pluginDll = Join-Path $publishDirectory "MoeACG.Jellyfin.Plugins.dll"
+          $fsharpDll = Join-Path $publishDirectory "FSharp.Core.dll"
+          $archivePath = Join-Path $env:RUNNER_TEMP "MoeACG.Jellyfin.Plugins.zip"
+
+          foreach ($file in @($pluginDll, $fsharpDll)) {
+            if (-not (Test-Path $file)) {
+              throw "Expected publish output not found: $file"
+            }
+          }
+
+          Compress-Archive -Path @($pluginDll, $fsharpDll) -DestinationPath $archivePath -Force
+
+      - name: Upload plugin package
+        uses: actions/upload-artifact@v4
+        with:
+          name: plugin-package
+          path: ${{ runner.temp }}/MoeACG.Jellyfin.Plugins.zip
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
