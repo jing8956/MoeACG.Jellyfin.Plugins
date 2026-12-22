@@ -8,13 +8,20 @@ on:
       - "*"
     paths-ignore:
       - manifest.json
+  pull_request:
+    branches:
+      - "**"
+    paths-ignore:
+      - manifest.json
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build:
+    name: Build plugin
     runs-on: windows-latest
+    timeout-minutes: 20
 
     steps:
       - name: Check out source
@@ -31,7 +38,16 @@ jobs:
         id: version
         shell: pwsh
         run: |
-          $version = git describe --tags --always
+          if ($env:GITHUB_REF_TYPE -eq "tag") {
+            if ($env:GITHUB_REF_NAME -match '^\d+\.\d+\.\d+\.\d+$') {
+              $version = $env:GITHUB_REF_NAME
+            } else {
+              $version = "0.0.0-local+$($env:GITHUB_SHA.Substring(0, 7))"
+            }
+          } else {
+            $version = git describe --tags --always
+          }
+
           "version=$version" >> $env:GITHUB_OUTPUT
 
       - name: Publish
@@ -39,7 +55,7 @@ jobs:
         run: |
           dotnet publish ./MoeACG.Jellyfin.Plugins/MoeACG.Jellyfin.Plugins.fsproj `
             --configuration Release `
-            --output "${{ runner.temp }}/publish" `
+            --output "$env:RUNNER_TEMP/publish" `
             -p:Version="${{ steps.version.outputs.version }}"
 
       - name: Create plugin archive
@@ -58,43 +74,71 @@ jobs:
 
           Compress-Archive -Path @($pluginDll, $fsharpDll) -DestinationPath $archivePath -Force
 
-      - name: Publish build artifact
+      - name: Upload plugin package
         uses: actions/upload-artifact@v4
         with:
-          name: drop
+          name: plugin-package
           path: ${{ runner.temp }}/MoeACG.Jellyfin.Plugins.zip
           if-no-files-found: error
           compression-level: 0
+          retention-days: 7
 
-      - name: Create GitHub Release and update manifest
-        if: startsWith(github.ref, 'refs/tags/')
+  release:
+    name: Publish GitHub Release
+    needs: build
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
+    runs-on: windows-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    concurrency:
+      group: release-${{ github.ref }}
+      cancel-in-progress: false
+
+    steps:
+      - name: Download plugin package
+        uses: actions/download-artifact@v4
+        with:
+          name: plugin-package
+          path: ${{ runner.temp }}/release
+
+      - name: Create release and update manifest
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ github.ref_name }}
           TARGET_ABI: "10.8.13.0"
         run: |
-          $tag = "${{ github.ref_name }}"
+          $tag = $env:RELEASE_TAG
           if ($tag -notmatch '^\d+\.\d+\.\d+\.\d+$') {
-            Write-Host "Tag '$tag' does not match the release tag pattern; skipping release."
+            Write-Host "Tag '$tag' does not match the four-part numeric release pattern; skipping release."
             exit 0
           }
 
-          $archivePath = Join-Path $env:RUNNER_TEMP "MoeACG.Jellyfin.Plugins.zip"
-          gh release create $tag $archivePath --title $tag --generate-notes --verify-tag
+          $archivePath = Join-Path $env:RUNNER_TEMP "release/MoeACG.Jellyfin.Plugins.zip"
+          if (-not (Test-Path $archivePath)) {
+            throw "Build artifact not found: $archivePath"
+          }
+
+          # Make reruns safe: create the release once, then replace the asset on retries.
+          $null = gh release view $tag --json tagName 2>$null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $tag $archivePath --clobber
+          } else {
+            gh release create $tag $archivePath --title $tag --generate-notes --verify-tag
+          }
           if ($LASTEXITCODE -ne 0) {
-            throw "Failed to create GitHub Release for tag $tag"
+            throw "Failed to create or upload assets for GitHub Release '$tag'."
           }
 
           $release = gh api "repos/$env:GITHUB_REPOSITORY/releases/tags/$tag" | ConvertFrom-Json
-          if (-not $release.body) {
-            $releaseNotes = ""
-          } else {
-            $releaseNotes = [string]$release.body
+          if ($LASTEXITCODE -ne 0 -or -not $release) {
+            throw "Failed to retrieve GitHub Release '$tag'."
           }
 
           $asset = $release.assets | Where-Object { $_.name -eq "MoeACG.Jellyfin.Plugins.zip" } | Select-Object -First 1
           if (-not $asset) {
-            throw "The release ZIP asset was not found on the created GitHub Release."
+            throw "The plugin ZIP asset was not found on the GitHub Release."
           }
 
           $manifestUrl = "https://api.github.com/repos/$env:GITHUB_REPOSITORY/contents/manifest.json"
@@ -104,35 +148,57 @@ jobs:
             "X-GitHub-Api-Version" = "2022-11-28"
           }
 
-          $manifestResponse = Invoke-RestMethod -Uri $manifestUrl -Headers $headers -Method Get
-          $manifestBytes = [Convert]::FromBase64String(($manifestResponse.content -replace '\s', ''))
-          $manifestText = [Text.Encoding]::UTF8.GetString($manifestBytes)
-          $manifest = ConvertFrom-Json -InputObject $manifestText -AsHashtable
-
-          if ($manifest -isnot [System.Collections.IList] -or $manifest.Count -lt 1) {
-            throw "manifest.json does not contain the expected non-empty JSON array."
-          }
-
           $checksum = (Get-FileHash $archivePath -Algorithm MD5).Hash.ToLowerInvariant()
           $versionEntry = [ordered]@{
             version = $release.tag_name
-            changelog = $releaseNotes.Replace("`n", "`r`n")
+            changelog = [string]$release.body
             targetAbi = $env:TARGET_ABI
             sourceUrl = $asset.browser_download_url
             checksum = $checksum
-            timestamp = (Get-Date).ToString("yyyy-MM-dd HH:mm:ss")
+            timestamp = [DateTimeOffset]::UtcNow.ToString("yyyy-MM-dd HH:mm:ss")
           }
 
-          $manifest[0].versions = @($versionEntry) + @($manifest[0].versions)
-          $updatedManifest = ConvertTo-Json -InputObject $manifest -Depth 100
-          $updatedBytes = [Text.UTF8Encoding]::new($false).GetBytes($updatedManifest)
-          $encodedContent = [Convert]::ToBase64String($updatedBytes)
+          # Re-read the manifest on retries to avoid overwriting a newer version.
+          $updated = $false
+          for ($attempt = 1; $attempt -le 3; $attempt++) {
+            try {
+              $manifestResponse = Invoke-RestMethod -Uri $manifestUrl -Headers $headers -Method Get
+              $manifestBytes = [Convert]::FromBase64String(($manifestResponse.content -replace '\s', ''))
+              $manifestText = [Text.Encoding]::UTF8.GetString($manifestBytes)
+              $manifest = ConvertFrom-Json -InputObject $manifestText -AsHashtable
 
-          $updateBody = @{
-            message = "Update manifest.json [skip ci]"
-            content = $encodedContent
-            sha = $manifestResponse.sha
-          } | ConvertTo-Json -Depth 5
+              if ($manifest -isnot [System.Collections.IList] -or $manifest.Count -lt 1) {
+                throw "manifest.json does not contain the expected non-empty JSON array."
+              }
 
-          Invoke-RestMethod -Uri $manifestUrl -Headers $headers -Method Put -ContentType "application/json" -Body $updateBody | Out-Null
-          Write-Host "Created release $tag and updated manifest.json."
+              # Replace an existing entry for this tag instead of creating duplicates.
+              $existingVersions = @($manifest[0].versions | Where-Object { $_.version -ne $tag })
+              $manifest[0].versions = @($versionEntry) + $existingVersions
+
+              $updatedManifest = ConvertTo-Json -InputObject $manifest -Depth 100
+              $updatedBytes = [Text.UTF8Encoding]::new($false).GetBytes($updatedManifest)
+              $encodedContent = [Convert]::ToBase64String($updatedBytes)
+
+              $updateBody = @{
+                message = "Update manifest.json [skip ci]"
+                content = $encodedContent
+                sha = $manifestResponse.sha
+              } | ConvertTo-Json -Depth 5
+
+              Invoke-RestMethod -Uri $manifestUrl -Headers $headers -Method Put -ContentType "application/json" -Body $updateBody | Out-Null
+              $updated = $true
+              break
+            } catch {
+              if ($attempt -eq 3) {
+                throw
+              }
+              Write-Warning "Manifest update attempt $attempt failed: $($_.Exception.Message). Retrying..."
+              Start-Sleep -Seconds ([math]::Pow(2, $attempt))
+            }
+          }
+
+          if (-not $updated) {
+            throw "Failed to update manifest.json after retries."
+          }
+
+          Write-Host "Published release '$tag' and updated manifest.json."
