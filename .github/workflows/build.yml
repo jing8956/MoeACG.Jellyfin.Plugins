@@ -2,17 +2,8 @@ name: Build
 
 on:
   push:
-    branches:
-      - "**"
     tags:
-      - "*"
-    paths-ignore:
-      - manifest.json
-  pull_request:
-    branches:
-      - "**"
-    paths-ignore:
-      - manifest.json
+      - "0.0.0.*"
 
 permissions:
   contents: read
@@ -29,26 +20,19 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: Verify tag points to master
+        shell: pwsh
+        run: |
+          git fetch origin master:refs/remotes/origin/master
+          git merge-base --is-ancestor "$env:GITHUB_SHA" refs/remotes/origin/master
+          if ($LASTEXITCODE -ne 0) {
+            throw "Release tag '$env:GITHUB_REF_NAME' does not point to a commit on master."
+          }
+
       - name: Set up .NET
         uses: actions/setup-dotnet@v4
         with:
           dotnet-version: 9.0.x
-
-      - name: Determine version
-        id: version
-        shell: pwsh
-        run: |
-          if ($env:GITHUB_REF_TYPE -eq "tag") {
-            if ($env:GITHUB_REF_NAME -match '^\d+\.\d+\.\d+\.\d+$') {
-              $version = $env:GITHUB_REF_NAME
-            } else {
-              $version = "0.0.0-local+$($env:GITHUB_SHA.Substring(0, 7))"
-            }
-          } else {
-            $version = git describe --tags --always
-          }
-
-          "version=$version" >> $env:GITHUB_OUTPUT
 
       - name: Publish
         shell: pwsh
@@ -56,7 +40,7 @@ jobs:
           dotnet publish ./MoeACG.Jellyfin.Plugins/MoeACG.Jellyfin.Plugins.fsproj `
             --configuration Release `
             --output "$env:RUNNER_TEMP/publish" `
-            -p:Version="${{ steps.version.outputs.version }}"
+            -p:Version="$env:GITHUB_REF_NAME"
 
       - name: Create plugin archive
         shell: pwsh
@@ -82,4 +66,3 @@ jobs:
           if-no-files-found: error
           compression-level: 0
           retention-days: 7
-
