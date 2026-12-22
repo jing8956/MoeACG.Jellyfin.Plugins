@@ -1,4 +1,4 @@
-name: Build
+name: Build and Release
 
 on:
   push:
@@ -10,7 +10,7 @@ on:
       - manifest.json
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build:
@@ -65,3 +65,74 @@ jobs:
           path: ${{ runner.temp }}/MoeACG.Jellyfin.Plugins.zip
           if-no-files-found: error
           compression-level: 0
+
+      - name: Create GitHub Release and update manifest
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TARGET_ABI: "10.8.13.0"
+        run: |
+          $tag = "${{ github.ref_name }}"
+          if ($tag -notmatch '^\d+\.\d+\.\d+\.\d+$') {
+            Write-Host "Tag '$tag' does not match the release tag pattern; skipping release."
+            exit 0
+          }
+
+          $archivePath = Join-Path $env:RUNNER_TEMP "MoeACG.Jellyfin.Plugins.zip"
+          gh release create $tag $archivePath --title $tag --generate-notes --verify-tag
+          if ($LASTEXITCODE -ne 0) {
+            throw "Failed to create GitHub Release for tag $tag"
+          }
+
+          $release = gh api "repos/$env:GITHUB_REPOSITORY/releases/tags/$tag" | ConvertFrom-Json
+          if (-not $release.body) {
+            $releaseNotes = ""
+          } else {
+            $releaseNotes = [string]$release.body
+          }
+
+          $asset = $release.assets | Where-Object { $_.name -eq "MoeACG.Jellyfin.Plugins.zip" } | Select-Object -First 1
+          if (-not $asset) {
+            throw "The release ZIP asset was not found on the created GitHub Release."
+          }
+
+          $manifestUrl = "https://api.github.com/repos/$env:GITHUB_REPOSITORY/contents/manifest.json"
+          $headers = @{
+            Authorization = "Bearer $env:GH_TOKEN"
+            Accept = "application/vnd.github+json"
+            "X-GitHub-Api-Version" = "2022-11-28"
+          }
+
+          $manifestResponse = Invoke-RestMethod -Uri $manifestUrl -Headers $headers -Method Get
+          $manifestBytes = [Convert]::FromBase64String(($manifestResponse.content -replace '\s', ''))
+          $manifestText = [Text.Encoding]::UTF8.GetString($manifestBytes)
+          $manifest = ConvertFrom-Json -InputObject $manifestText -AsHashtable
+
+          if ($manifest -isnot [System.Collections.IList] -or $manifest.Count -lt 1) {
+            throw "manifest.json does not contain the expected non-empty JSON array."
+          }
+
+          $checksum = (Get-FileHash $archivePath -Algorithm MD5).Hash.ToLowerInvariant()
+          $versionEntry = [ordered]@{
+            version = $release.tag_name
+            changelog = $releaseNotes.Replace("`n", "`r`n")
+            targetAbi = $env:TARGET_ABI
+            sourceUrl = $asset.browser_download_url
+            checksum = $checksum
+            timestamp = (Get-Date).ToString("yyyy-MM-dd HH:mm:ss")
+          }
+
+          $manifest[0].versions = @($versionEntry) + @($manifest[0].versions)
+          $updatedManifest = ConvertTo-Json -InputObject $manifest -Depth 100
+          $updatedBytes = [Text.UTF8Encoding]::new($false).GetBytes($updatedManifest)
+          $encodedContent = [Convert]::ToBase64String($updatedBytes)
+
+          $updateBody = @{
+            message = "Update manifest.json [skip ci]"
+            content = $encodedContent
+            sha = $manifestResponse.sha
+          } | ConvertTo-Json -Depth 5
+
+          Invoke-RestMethod -Uri $manifestUrl -Headers $headers -Method Put -ContentType "application/json" -Body $updateBody | Out-Null
+          Write-Host "Created release $tag and updated manifest.json."
